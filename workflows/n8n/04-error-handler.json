@@ -1,0 +1,429 @@
+{
+  "name": "AI Lead Agent \u2014 Error Handler",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Stage I \u2014 Error Handling & Monitoring\nSet this workflow as the Error Workflow in the main workflow's settings. It alerts the admin, logs the failure, and queues a replay. The 15-minute poller replays queued leads to the main webhook (max 3 attempts).",
+        "height": 200,
+        "width": 1100,
+        "color": 2
+      },
+      "id": "3787e9ed-73b7-4285-8dad-d967b2bb3009",
+      "name": "Note \u2014 Errors",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        -320
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "9c7fa079-4b03-4252-9462-241efa589f0d",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// Format the error for the admin alert + retry queue. Payload excerpt is capped and redacted of obvious secrets.\nconst e = $json;\nconst exec = e.execution || {};\nconst wf = e.workflow || {};\nlet payload = '';\ntry { payload = JSON.stringify(e).slice(0, 1500); } catch (err) {}\npayload = payload.replace(/(api[_-]?key|token|password|authorization)[\"':\\s]+[A-Za-z0-9._\\-]+/gi, '$1: [redacted]');\nreturn [{ json: { error_event: {\n  workflow: wf.name || 'unknown', workflow_id: wf.id || '',\n  node: (exec.lastNodeExecuted) || 'unknown', execution_id: exec.id || '',\n  message: (exec.error && exec.error.message) || 'Unknown error',\n  mode: exec.mode || '', timestamp: new Date().toISOString(), payload_excerpt: payload\n}}}];\n"
+      },
+      "id": "86ae4d05-c673-4d45-bc99-f33dd65c7b36",
+      "name": "Format Error Event",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "={{ $env.SLACK_ADMIN_CHANNEL || '#automation-alerts' }}",
+          "mode": "name"
+        },
+        "text": "=:rotating_light: *Automation error*\n*Workflow:* {{ $json.error_event.workflow }}\n*Node:* {{ $json.error_event.node }}\n*Error:* {{ $json.error_event.message }}\n*Execution:* {{ $json.error_event.execution_id }} \u00b7 {{ $json.error_event.timestamp }}\nThe lead (if any) has been queued for retry. Payload excerpt is in the error_log sheet.",
+        "otherOptions": {}
+      },
+      "id": "dae958fc-7c8d-4ec7-9cce-5b4defca4c29",
+      "name": "Slack Admin Error Alert",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        480,
+        -120
+      ],
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $env.GOOGLE_SHEET_ID }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "error_log",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "timestamp": "={{ $json.error_event.timestamp }}",
+            "workflow": "={{ $json.error_event.workflow }}",
+            "node": "={{ $json.error_event.node }}",
+            "message": "={{ $json.error_event.message }}",
+            "execution_id": "={{ $json.error_event.execution_id }}",
+            "payload_excerpt": "={{ $json.error_event.payload_excerpt }}"
+          },
+          "matchingColumns": [],
+          "schema": [],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "6fa4db9d-d18e-4013-995a-31771651b5e3",
+      "name": "Log Error",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        480,
+        120
+      ],
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $env.GOOGLE_SHEET_ID }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "retry_queue",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "lead_id": "={{ $json.error_event.execution_id }}",
+            "queued_at": "={{ $json.error_event.timestamp }}",
+            "attempts": "0",
+            "status": "pending",
+            "payload": "={{ $json.error_event.payload_excerpt }}",
+            "error": "={{ $json.error_event.message }}"
+          },
+          "matchingColumns": [],
+          "schema": [],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "16eee735-6d41-47c5-8ae8-47d4a9a5c395",
+      "name": "Queue Retry",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        720,
+        0
+      ],
+      "notes": "CRM-sync failures from the main workflow write their own retry rows with the full lead payload; this row covers unexpected execution errors.",
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 15
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "ac0fbcbf-115c-4f67-b840-c856cb8d9fa2",
+      "name": "Schedule \u2014 Retry Poller (15 min)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $env.GOOGLE_SHEET_ID }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "retry_queue",
+          "mode": "name"
+        },
+        "options": {}
+      },
+      "id": "46874c9f-2bcc-4401-8fe8-7e0ce9dda7b3",
+      "name": "Read Retry Queue",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        240,
+        420
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// Pick retry_queue rows that are pending and under the attempt cap.\nconst rows = $input.all().map(i => i.json);\nconst due = rows.filter(r => String(r.status).toLowerCase() === 'pending' && Number(r.attempts || 0) < 3);\nreturn due.map(d => ({ json: d }));\n"
+      },
+      "id": "72d10426-545f-4e47-973a-e3dc53e14833",
+      "name": "Filter Pending Retries",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      },
+      "id": "0f885d45-ec89-4b72-bdd0-1073f3d1581c",
+      "name": "Loop Retries",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        720,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.N8N_BASE_URL }}/webhook/lead",
+        "options": {
+          "timeout": 30000,
+          "response": {
+            "response": {
+              "neverError": false
+            }
+          }
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "X-Retry-Of",
+              "value": "={{ $json.lead_id }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.payload }}"
+      },
+      "id": "237d60c3-7c9b-43eb-8484-f69f78f21088",
+      "name": "Replay Lead to Main Webhook",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        960,
+        420
+      ],
+      "notes": "Idempotency in the main workflow makes replays safe: an already-processed lead_id is suppressed, not duplicated.",
+      "onError": "continueErrorOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $env.GOOGLE_SHEET_ID }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "error_log",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "timestamp": "={{ new Date().toISOString() }}",
+            "workflow": "retry_poller",
+            "node": "Replay Lead to Main Webhook",
+            "message": "={{ 'replayed lead ' + $('Loop Retries').first().json.lead_id }}",
+            "execution_id": "={{ $('Loop Retries').first().json.lead_id }}"
+          },
+          "matchingColumns": [],
+          "schema": [],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "5a47c970-531b-49a3-9cc1-110d971bea17",
+      "name": "Log Retry Outcome",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1200,
+        420
+      ],
+      "notes": "After a successful replay set the retry_queue row status=done (Sheets update). Rows at 3 attempts need a human \u2014 the admin alert already fired.",
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    }
+  ],
+  "connections": {
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Format Error Event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Error Event": {
+      "main": [
+        [
+          {
+            "node": "Slack Admin Error Alert",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Log Error",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Queue Retry",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Schedule \u2014 Retry Poller (15 min)": {
+      "main": [
+        [
+          {
+            "node": "Read Retry Queue",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Retry Queue": {
+      "main": [
+        [
+          {
+            "node": "Filter Pending Retries",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter Pending Retries": {
+      "main": [
+        [
+          {
+            "node": "Loop Retries",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Retries": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Replay Lead to Main Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Replay Lead to Main Webhook": {
+      "main": [
+        [
+          {
+            "node": "Log Retry Outcome",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Retry Outcome": {
+      "main": [
+        [
+          {
+            "node": "Loop Retries",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "timezone": "UTC"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  }
+}

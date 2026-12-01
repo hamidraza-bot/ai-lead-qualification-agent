@@ -1,0 +1,153 @@
+# AI Lead Qualification & Booking Agent — self-hosted n8n (queue mode)
+# Usage:
+#   cp .env.example .env   # then fill every value
+#   docker compose up -d
+#   docker compose ps      # n8n should be healthy on http://localhost:5678
+# Put a reverse proxy (Caddy/Nginx) with HTTPS in front for production webhooks.
+# WEBHOOK_URL in .env must be the public HTTPS URL — Calendly/Meta/WhatsApp
+# cannot call http://localhost.
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-n8n}
+      POSTGRES_USER: ${POSTGRES_USER:-n8n}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-n8n} -d ${POSTGRES_DB:-n8n}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: redis-server --appendonly yes
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  n8n:
+    image: n8nio/n8n:latest
+    restart: unless-stopped
+    ports:
+      - "5678:5678"
+    environment:
+      # --- n8n core ---
+      N8N_HOST: ${N8N_HOST:-localhost}
+      N8N_PORT: 5678
+      N8N_PROTOCOL: ${N8N_PROTOCOL:-http}
+      WEBHOOK_URL: ${WEBHOOK_URL:-http://localhost:5678/}
+      N8N_EDITOR_BASE_URL: ${WEBHOOK_URL:-http://localhost:5678/}
+      GENERIC_TIMEZONE: ${CLIENT_TIMEZONE:-UTC}
+      N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY:?Set N8N_ENCRYPTION_KEY in .env (openssl rand -hex 24)}
+      N8N_SECURE_COOKIE: ${N8N_SECURE_COOKIE:-false}
+      # --- queue mode (main + worker) ---
+      EXECUTIONS_MODE: queue
+      QUEUE_BULL_REDIS_HOST: redis
+      QUEUE_BULL_REDIS_PORT: 6379
+      # --- database ---
+      DB_TYPE: postgresdb
+      DB_POSTGRESDB_HOST: postgres
+      DB_POSTGRESDB_PORT: 5432
+      DB_POSTGRESDB_DATABASE: ${POSTGRES_DB:-n8n}
+      DB_POSTGRESDB_USER: ${POSTGRES_USER:-n8n}
+      DB_POSTGRESDB_PASSWORD: ${POSTGRES_PASSWORD}
+      # --- execution data hygiene ---
+      EXECUTIONS_DATA_SAVE_ON_SUCCESS: all
+      EXECUTIONS_DATA_SAVE_ON_ERROR: all
+      EXECUTIONS_DATA_PRUNE: "true"
+      EXECUTIONS_DATA_MAX_AGE: 336
+      # --- AI Lead Agent env (read by workflows via $env) ---
+      CLIENT_CONFIG_JSON: ${CLIENT_CONFIG_JSON:-}
+      CLIENT_TIMEZONE: ${CLIENT_TIMEZONE:-UTC}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      HUBSPOT_TOKEN: ${HUBSPOT_TOKEN:-}
+      PIPEDRIVE_API_TOKEN: ${PIPEDRIVE_API_TOKEN:-}
+      APOLLO_API_KEY: ${APOLLO_API_KEY:-}
+      HUNTER_API_KEY: ${HUNTER_API_KEY:-}
+      WHATSAPP_ACCESS_TOKEN: ${WHATSAPP_ACCESS_TOKEN:-}
+      WHATSAPP_PHONE_NUMBER_ID: ${WHATSAPP_PHONE_NUMBER_ID:-}
+      SLACK_HOT_LEADS_CHANNEL: ${SLACK_HOT_LEADS_CHANNEL:-#hot-leads}
+      SLACK_ADMIN_CHANNEL: ${SLACK_ADMIN_CHANNEL:-#automation-alerts}
+      TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
+      DIGEST_EMAILS: ${DIGEST_EMAILS:-}
+      BOOKING_BASE_URL: ${BOOKING_BASE_URL:-}
+      GOOGLE_SHEET_ID: ${GOOGLE_SHEET_ID:-}
+      SUPABASE_URL: ${SUPABASE_URL:-}
+      SUPABASE_SERVICE_KEY: ${SUPABASE_SERVICE_KEY:-}
+      N8N_BASE_URL: ${WEBHOOK_URL:-http://localhost:5678}
+      VAPI_API_KEY: ${VAPI_API_KEY:-}
+      VAPI_ASSISTANT_ID: ${VAPI_ASSISTANT_ID:-}
+      VAPI_PHONE_NUMBER_ID: ${VAPI_PHONE_NUMBER_ID:-}
+      CLIENT_COMPANY_NAME: ${CLIENT_COMPANY_NAME:-}
+    volumes:
+      - n8n_data:/home/node/.n8n
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  n8n-worker:
+    image: n8nio/n8n:latest
+    restart: unless-stopped
+    command: worker
+    environment:
+      N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY}
+      GENERIC_TIMEZONE: ${CLIENT_TIMEZONE:-UTC}
+      EXECUTIONS_MODE: queue
+      QUEUE_BULL_REDIS_HOST: redis
+      QUEUE_BULL_REDIS_PORT: 6379
+      DB_TYPE: postgresdb
+      DB_POSTGRESDB_HOST: postgres
+      DB_POSTGRESDB_PORT: 5432
+      DB_POSTGRESDB_DATABASE: ${POSTGRES_DB:-n8n}
+      DB_POSTGRESDB_USER: ${POSTGRES_USER:-n8n}
+      DB_POSTGRESDB_PASSWORD: ${POSTGRES_PASSWORD}
+      CLIENT_CONFIG_JSON: ${CLIENT_CONFIG_JSON:-}
+      CLIENT_TIMEZONE: ${CLIENT_TIMEZONE:-UTC}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      HUBSPOT_TOKEN: ${HUBSPOT_TOKEN:-}
+      PIPEDRIVE_API_TOKEN: ${PIPEDRIVE_API_TOKEN:-}
+      APOLLO_API_KEY: ${APOLLO_API_KEY:-}
+      HUNTER_API_KEY: ${HUNTER_API_KEY:-}
+      WHATSAPP_ACCESS_TOKEN: ${WHATSAPP_ACCESS_TOKEN:-}
+      WHATSAPP_PHONE_NUMBER_ID: ${WHATSAPP_PHONE_NUMBER_ID:-}
+      SLACK_HOT_LEADS_CHANNEL: ${SLACK_HOT_LEADS_CHANNEL:-#hot-leads}
+      SLACK_ADMIN_CHANNEL: ${SLACK_ADMIN_CHANNEL:-#automation-alerts}
+      TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
+      DIGEST_EMAILS: ${DIGEST_EMAILS:-}
+      BOOKING_BASE_URL: ${BOOKING_BASE_URL:-}
+      GOOGLE_SHEET_ID: ${GOOGLE_SHEET_ID:-}
+      SUPABASE_URL: ${SUPABASE_URL:-}
+      SUPABASE_SERVICE_KEY: ${SUPABASE_SERVICE_KEY:-}
+      N8N_BASE_URL: ${WEBHOOK_URL:-http://localhost:5678}
+      VAPI_API_KEY: ${VAPI_API_KEY:-}
+      VAPI_ASSISTANT_ID: ${VAPI_ASSISTANT_ID:-}
+      VAPI_PHONE_NUMBER_ID: ${VAPI_PHONE_NUMBER_ID:-}
+      CLIENT_COMPANY_NAME: ${CLIENT_COMPANY_NAME:-}
+    volumes:
+      - n8n_data:/home/node/.n8n
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      n8n:
+        condition: service_started
+
+volumes:
+  postgres_data:
+  redis_data:
+  n8n_data:

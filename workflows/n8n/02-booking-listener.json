@@ -1,0 +1,1151 @@
+{
+  "name": "AI Lead Agent \u2014 Booking Listener & Follow-ups",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Stage F \u2014 Booking Lifecycle\nCalendly/Cal.com webhooks update the CRM, cancel nurture, handle cancellations and no-shows. The hourly poller sends 24h/72h reminders to hot leads who have not booked.",
+        "height": 190,
+        "width": 1100,
+        "color": 4
+      },
+      "id": "85180ae1-189a-48b4-890e-375023f64f14",
+      "name": "Note \u2014 Booking",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        -320
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "booking-calendly",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "dc7aa8b6-7acd-439c-953c-6c019381f5da",
+      "name": "Webhook \u2014 Calendly",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "notes": "Calendly: Settings \u2192 Integrations \u2192 Webhooks. Subscribe to invitee.created, invitee.canceled, invitee_no_show.created."
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "booking-calcom",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "b851f2a5-5943-466e-909b-b51285576794",
+      "name": "Webhook \u2014 Cal.com",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        180
+      ],
+      "notes": "Cal.com: Settings \u2192 Developer \u2192 Webhooks. Subscribe to BOOKING_CREATED, BOOKING_CANCELLED, BOOKING_NO_SHOW_UPDATED, BOOKING_RESCHEDULED."
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// Normalize Calendly / Cal.com booking webhooks into one event schema.\nconst body = $json.body || $json;\nconst rawType = String(body.event || body.triggerEvent || body.type || '').toLowerCase();\nlet eventType = 'unknown';\nif (rawType.includes('no_show') || rawType.includes('no-show')) eventType = 'no_show';\nelse if (rawType.includes('cancel')) eventType = 'cancelled';\nelse if (rawType.includes('reschedul')) eventType = 'rescheduled';\nelse if (rawType.includes('created') || rawType.includes('booked') || rawType.includes('invitee.created')) eventType = 'booked';\nconst p = body.payload || body;\nconst invitee = p.invitee || (p.attendees && p.attendees[0]) || {};\nconst email = String(invitee.email || p.email || '').toLowerCase().trim();\nconst name = invitee.name || p.name || '';\nconst startTime = (p.scheduled_event && p.scheduled_event.start_time) || p.startTime || p.start_time || '';\nconst eventName = (p.scheduled_event && p.scheduled_event.name) || p.title || p.eventType || 'Consultation';\nreturn [{ json: { booking_event: { event_type: eventType, email, name, start_time: startTime, event_name: eventName, received_at: new Date().toISOString(), raw: body } } }];\n"
+      },
+      "id": "5a9dd17c-855d-47ba-9945-1b918b6e663b",
+      "name": "Normalize Booking Event",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        90
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.hubapi.com/crm/v3/objects/contacts/search",
+        "options": {
+          "timeout": 30000,
+          "response": {
+            "response": {
+              "neverError": false
+            }
+          }
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.HUBSPOT_TOKEN }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ filterGroups: [{ filters: [{ propertyName: 'email', operator: 'EQ', value: $json.booking_event.email }] }], properties: ['email','lifecyclestage','hs_lead_status'], limit: 1 }) }}"
+      },
+      "id": "86e2bf59-7426-4bc9-b2e6-ef55f33caeac",
+      "name": "CRM Lookup by Email",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        90
+      ],
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst prev = $('Normalize Booking Event').first().json;\nlet contactId = null;\ntry { if ($json.results && $json.results[0]) contactId = $json.results[0].id; } catch (e) {}\nreturn [{ json: { ...prev, contact_id: contactId } }];\n"
+      },
+      "id": "a1dab332-afcb-4afc-ae69-ed1bfe32179e",
+      "name": "Merge Booking Lookup",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        90
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "b",
+                    "leftValue": "={{ $json.booking_event.event_type }}",
+                    "rightValue": "booked",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Booked"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "c",
+                    "leftValue": "={{ $json.booking_event.event_type }}",
+                    "rightValue": "cancelled",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Cancelled"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "n",
+                    "leftValue": "={{ $json.booking_event.event_type }}",
+                    "rightValue": "no_show",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "NoShow"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "r",
+                    "leftValue": "={{ $json.booking_event.event_type }}",
+                    "rightValue": "rescheduled",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Rescheduled"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "040bdea3-a7a1-4424-8149-8d4df349dc79",
+      "name": "Route Booking Event",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        960,
+        90
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "=https://api.hubapi.com/crm/v3/objects/contacts/{{ $json.contact_id }}",
+        "options": {
+          "timeout": 30000,
+          "response": {
+            "response": {
+              "neverError": false
+            }
+          }
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.HUBSPOT_TOKEN }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ properties: { hs_lead_status: 'meeting_booked', lifecyclestage: 'opportunity', next_action: 'Prepare for meeting on ' + $json.booking_event.start_time } }) }}"
+      },
+      "id": "fe05e323-9ee6-4280-b838-ee8ae317873d",
+      "name": "CRM Stage = Meeting Booked",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1200,
+        -200
+      ],
+      "onError": "continueErrorOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $env.GOOGLE_SHEET_ID }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "booking_events",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "email": "={{ $json.booking_event.email }}",
+            "event_type": "booked",
+            "start_time": "={{ $json.booking_event.start_time }}",
+            "timestamp": "={{ new Date().toISOString() }}",
+            "action": "crm_stage_meeting_booked_nurture_stopped"
+          },
+          "matchingColumns": [],
+          "schema": [],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "a16d0823-da15-40f9-9402-50fdf639663e",
+      "name": "Mark Follow-up Booked & Stop Nurture",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1440,
+        -200
+      ],
+      "notes": "Also set booked=yes in booking_followups and stopped=yes in nurture_state for this email (the main workflow checks CRM status before every nurture send, so nurture stops automatically).",
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "={{ $env.SLACK_HOT_LEADS_CHANNEL || '#hot-leads' }}",
+          "mode": "name"
+        },
+        "text": "=:calendar: *Meeting booked:* {{ $json.booking_event.name }} ({{ $json.booking_event.email }}) \u2014 {{ $json.booking_event.event_name }} at {{ $json.booking_event.start_time }}. Nurture stopped automatically.",
+        "otherOptions": {}
+      },
+      "id": "85bb0ad2-c030-4103-95da-f20b825ba026",
+      "name": "Slack Booking Alert",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        1680,
+        -200
+      ],
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "=https://api.hubapi.com/crm/v3/objects/contacts/{{ $json.contact_id }}",
+        "options": {
+          "timeout": 30000,
+          "response": {
+            "response": {
+              "neverError": false
+            }
+          }
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.HUBSPOT_TOKEN }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ properties: { hs_lead_status: 'cancelled', next_action: 'Reschedule outreach sent' } }) }}"
+      },
+      "id": "28cdf9a7-ab79-455e-9824-f709e2cabb9f",
+      "name": "CRM Stage = Cancelled",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1200,
+        0
+      ],
+      "onError": "continueErrorOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $json.booking_event.email }}",
+        "subject": "No problem \u2014 let's find a better time",
+        "emailType": "text",
+        "message": "=Hi {{ ($json.booking_event.name || 'there').split(' ')[0] }},\n\nNo problem at all about cancelling. When you are ready, pick any time that suits you better here: {{ $env.BOOKING_BASE_URL }}\n\nIf there is anything you would like answered before we speak, just reply to this email.\n\nBest regards",
+        "options": {}
+      },
+      "id": "5932efd1-ff43-424e-a2d8-4b666c56dcd0",
+      "name": "Send Reschedule Email (Cancelled)",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        1440,
+        0
+      ],
+      "onError": "continueErrorOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "=https://api.hubapi.com/crm/v3/objects/contacts/{{ $json.contact_id }}",
+        "options": {
+          "timeout": 30000,
+          "response": {
+            "response": {
+              "neverError": false
+            }
+          }
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.HUBSPOT_TOKEN }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ properties: { hs_lead_status: 'no_show', next_action: 'No-show reschedule message sent' } }) }}"
+      },
+      "id": "6ac27beb-d558-459f-ad41-bd397f726f09",
+      "name": "CRM Stage = No-Show",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1200,
+        200
+      ],
+      "onError": "continueErrorOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $json.booking_event.email }}",
+        "subject": "Sorry we missed you \u2014 easy to rebook",
+        "emailType": "text",
+        "message": "=Hi {{ ($json.booking_event.name || 'there').split(' ')[0] }},\n\nSorry we missed you today \u2014 these things happen. Your slot is easy to rebook here: {{ $env.BOOKING_BASE_URL }}\n\nIf something came up or you have questions first, just reply and we will help.\n\nBest regards",
+        "options": {}
+      },
+      "id": "c839d934-fd71-402a-920b-6a424e061dc3",
+      "name": "Send No-Show Reschedule Message",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        1440,
+        200
+      ],
+      "onError": "continueErrorOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "=https://api.hubapi.com/crm/v3/objects/contacts/{{ $json.contact_id }}",
+        "options": {
+          "timeout": 30000,
+          "response": {
+            "response": {
+              "neverError": false
+            }
+          }
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.HUBSPOT_TOKEN }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ properties: { hs_lead_status: 'meeting_booked', next_action: 'Meeting rescheduled to ' + $json.booking_event.start_time } }) }}"
+      },
+      "id": "77e851c4-2526-498f-ab98-d8f3a6e24f59",
+      "name": "CRM Stage = Rescheduled",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1200,
+        400
+      ],
+      "onError": "continueErrorOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "={{ $env.SLACK_HOT_LEADS_CHANNEL || '#hot-leads' }}",
+          "mode": "name"
+        },
+        "text": "=:arrows_counterclockwise: *Rescheduled:* {{ $json.booking_event.name }} moved their meeting to {{ $json.booking_event.start_time }}.",
+        "otherOptions": {}
+      },
+      "id": "ab74abb6-1380-482d-8b7b-1daefc5493bd",
+      "name": "Slack Reschedule Alert",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        1440,
+        400
+      ],
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "jsCode": "const prev = $('Merge Booking Lookup').first().json;\nreturn [{ json: prev }];"
+      },
+      "id": "ed10c6b4-1ad6-4f2d-804c-364dedb0d374",
+      "name": "Restore Booking Context (Booked)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1200,
+        -340
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const prev = $('Merge Booking Lookup').first().json;\nreturn [{ json: prev }];"
+      },
+      "id": "08f5b177-32f3-4596-9409-9f246b27ea64",
+      "name": "Restore Booking Context (Follow-up Marked)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1440,
+        -340
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const prev = $('Merge Booking Lookup').first().json;\nreturn [{ json: prev }];"
+      },
+      "id": "4c7dedbe-8528-4428-bb84-4c22d188d4af",
+      "name": "Restore Booking Context (Cancelled)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1200,
+        -140
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const prev = $('Merge Booking Lookup').first().json;\nreturn [{ json: prev }];"
+      },
+      "id": "fbf0f641-7f32-4198-bd4c-7fc2d4f03b9b",
+      "name": "Restore Booking Context (No-Show)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1200,
+        60
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const prev = $('Merge Booking Lookup').first().json;\nreturn [{ json: prev }];"
+      },
+      "id": "1f2ad072-691f-43b2-be14-a2c312a66ef1",
+      "name": "Restore Booking Context (Rescheduled)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1200,
+        260
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "hoursInterval": 1
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "c1360cdd-15b5-4496-b96a-a501f7b7fa48",
+      "name": "Schedule \u2014 Hourly Follow-up Poller",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        640
+      ],
+      "notes": "Runs hourly. Sends the 24h and 72h no-booking reminders and triggers the optional voice add-on window check."
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $env.GOOGLE_SHEET_ID }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "booking_followups",
+          "mode": "name"
+        },
+        "options": {}
+      },
+      "id": "42edb07c-8ac7-4b87-abe2-506d53612a2c",
+      "name": "Read Booking Follow-ups",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        240,
+        640
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// Filter booking_followups rows that are due a 24h or 72h reminder and not yet booked.\nconst rows = $input.all().map(i => i.json);\nconst now = Date.now();\nconst due = [];\nfor (const r of rows) {\n  if (String(r.booked).toLowerCase() === 'yes') continue;\n  const created = new Date(r.created_at).getTime();\n  if (isNaN(created)) continue;\n  const hours = (now - created) / 3600000;\n  if (hours >= 72 && String(r.reminder_72h_sent).toLowerCase() !== 'yes') due.push({ ...r, reminder_stage: '72h' });\n  else if (hours >= 24 && String(r.reminder_24h_sent).toLowerCase() !== 'yes') due.push({ ...r, reminder_stage: '24h' });\n}\nreturn due.map(d => ({ json: d }));\n"
+      },
+      "id": "23022f75-e063-4939-8b2a-b64f05d683dd",
+      "name": "Filter Due Reminders (24h / 72h)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        640
+      ]
+    },
+    {
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      },
+      "id": "92bd6e21-693c-4e55-bd89-1e3c06684f4d",
+      "name": "Loop Due Reminders",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        720,
+        640
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.hubapi.com/crm/v3/objects/contacts/search",
+        "options": {
+          "timeout": 30000,
+          "response": {
+            "response": {
+              "neverError": false
+            }
+          }
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.HUBSPOT_TOKEN }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ filterGroups: [{ filters: [{ propertyName: 'email', operator: 'EQ', value: $json.email }] }], properties: ['hs_lead_status'], limit: 1 }) }}"
+      },
+      "id": "c4fe7faf-2a5c-470d-b93b-ba5bc077f032",
+      "name": "Check CRM Stage Before Reminder",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        960,
+        640
+      ],
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst prev = $('Loop Due Reminders').first().json;\nlet status = '';\ntry { status = $json.results[0].properties.hs_lead_status || ''; } catch (e) {}\nconst booked = ['meeting_booked', 'booked'].includes(String(status).toLowerCase());\nreturn [{ json: { ...prev, crm_status: status, already_booked: booked } }];\n"
+      },
+      "id": "345c265d-0c14-497f-85fd-e5ea7dc20969",
+      "name": "Evaluate Reminder Eligibility",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1200,
+        640
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c0",
+              "leftValue": "={{ $json.already_booked }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "0ca09e41-3ba5-4b6d-8a63-36f83e939afa",
+      "name": "Already Booked?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1440,
+        640
+      ]
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $json.email }}",
+        "subject": "={{ $json.reminder_stage === '72h' ? 'Still happy to help \u2014 15 minutes?' : 'Quick follow-up on your enquiry' }}",
+        "emailType": "text",
+        "message": "=Hi {{ ($json.name || 'there').split(' ')[0] }},\n\nJust following up on your enquiry. If it is easier to talk it through, you can grab a short call here: {{ $env.BOOKING_BASE_URL }}\n\nOr simply reply to this email with any questions.\n\nBest regards",
+        "options": {}
+      },
+      "id": "b5eac25c-2858-499b-93da-32f1dca2685f",
+      "name": "Send No-Booking Reminder",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        1680,
+        760
+      ],
+      "onError": "continueErrorOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $env.GOOGLE_SHEET_ID }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "booking_events",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "email": "={{ $('Evaluate Reminder Eligibility').first().json.email }}",
+            "event_type": "={{ 'reminder_' + $('Evaluate Reminder Eligibility').first().json.reminder_stage }}",
+            "timestamp": "={{ new Date().toISOString() }}",
+            "action": "reminder_sent_update_followups_sheet_flag"
+          },
+          "matchingColumns": [],
+          "schema": [],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "6df38351-8445-4ac6-b08f-6e297f57747f",
+      "name": "Log Reminder Sent",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1920,
+        760
+      ],
+      "notes": "After sending, set reminder_24h_sent / reminder_72h_sent = yes for this lead_id in booking_followups (Sheets update node or manual). The eligibility check prevents double-sends to booked leads.",
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    }
+  ],
+  "connections": {
+    "Webhook \u2014 Calendly": {
+      "main": [
+        [
+          {
+            "node": "Normalize Booking Event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook \u2014 Cal.com": {
+      "main": [
+        [
+          {
+            "node": "Normalize Booking Event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Booking Event": {
+      "main": [
+        [
+          {
+            "node": "CRM Lookup by Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "CRM Lookup by Email": {
+      "main": [
+        [
+          {
+            "node": "Merge Booking Lookup",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge Booking Lookup": {
+      "main": [
+        [
+          {
+            "node": "Route Booking Event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route Booking Event": {
+      "main": [
+        [
+          {
+            "node": "CRM Stage = Meeting Booked",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "CRM Stage = Cancelled",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "CRM Stage = No-Show",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "CRM Stage = Rescheduled",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "CRM Stage = Meeting Booked": {
+      "main": [
+        [
+          {
+            "node": "Restore Booking Context (Booked)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Restore Booking Context (Booked)": {
+      "main": [
+        [
+          {
+            "node": "Mark Follow-up Booked & Stop Nurture",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark Follow-up Booked & Stop Nurture": {
+      "main": [
+        [
+          {
+            "node": "Restore Booking Context (Follow-up Marked)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Restore Booking Context (Follow-up Marked)": {
+      "main": [
+        [
+          {
+            "node": "Slack Booking Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "CRM Stage = Cancelled": {
+      "main": [
+        [
+          {
+            "node": "Restore Booking Context (Cancelled)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Restore Booking Context (Cancelled)": {
+      "main": [
+        [
+          {
+            "node": "Send Reschedule Email (Cancelled)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "CRM Stage = No-Show": {
+      "main": [
+        [
+          {
+            "node": "Restore Booking Context (No-Show)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Restore Booking Context (No-Show)": {
+      "main": [
+        [
+          {
+            "node": "Send No-Show Reschedule Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "CRM Stage = Rescheduled": {
+      "main": [
+        [
+          {
+            "node": "Restore Booking Context (Rescheduled)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Restore Booking Context (Rescheduled)": {
+      "main": [
+        [
+          {
+            "node": "Slack Reschedule Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Schedule \u2014 Hourly Follow-up Poller": {
+      "main": [
+        [
+          {
+            "node": "Read Booking Follow-ups",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Booking Follow-ups": {
+      "main": [
+        [
+          {
+            "node": "Filter Due Reminders (24h / 72h)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter Due Reminders (24h / 72h)": {
+      "main": [
+        [
+          {
+            "node": "Loop Due Reminders",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Due Reminders": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Check CRM Stage Before Reminder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check CRM Stage Before Reminder": {
+      "main": [
+        [
+          {
+            "node": "Evaluate Reminder Eligibility",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Evaluate Reminder Eligibility": {
+      "main": [
+        [
+          {
+            "node": "Already Booked?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Already Booked?": {
+      "main": [
+        [
+          {
+            "node": "Loop Due Reminders",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send No-Booking Reminder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send No-Booking Reminder": {
+      "main": [
+        [
+          {
+            "node": "Log Reminder Sent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Reminder Sent": {
+      "main": [
+        [
+          {
+            "node": "Loop Due Reminders",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "timezone": "UTC"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  }
+}

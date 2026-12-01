@@ -1,0 +1,221 @@
+{
+  "name": "AI Lead Agent \u2014 Daily Digest",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Stage H \u2014 Daily Digest\nRuns at 09:00. Set this workflow's timezone to the client's timezone in workflow settings so 09:00 means client-local 09:00.",
+        "height": 170,
+        "width": 900,
+        "color": 4
+      },
+      "id": "416d3ade-1f30-42db-b39f-932947901724",
+      "name": "Note \u2014 Digest",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        -300
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 9 * * *"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "9c20bf86-acb4-4059-94d4-047c8ca4ea8e",
+      "name": "Schedule \u2014 Daily 09:00",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $env.GOOGLE_SHEET_ID }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "execution_log",
+          "mode": "name"
+        },
+        "options": {}
+      },
+      "id": "d2d3e969-0320-4558-9415-053a03b7bcda",
+      "name": "Read Execution Log",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        240,
+        0
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// Aggregate the last 24h of execution_log rows into the daily digest.\nconst rows = $input.all().map(i => i.json);\nconst cutoff = Date.now() - 86400000;\nconst recent = rows.filter(r => { const t = new Date(r.timestamp).getTime(); return !isNaN(t) && t >= cutoff && r.status === 'processed'; });\nconst hot = recent.filter(r => r.route === 'HOT').length;\nconst warm = recent.filter(r => r.route === 'WARM').length;\nconst cold = recent.filter(r => r.route === 'COLD').length;\nconst times = recent.map(r => Number(r.response_time_ms)).filter(n => !isNaN(n) && n > 0);\nconst avgSec = times.length ? Math.round(times.reduce((a,b)=>a+b,0) / times.length / 1000) : 0;\nconst fallbacks = recent.filter(r => r.scored_by === 'rules_fallback').length;\nconst duplicates = rows.filter(r => r.status === 'duplicate_suppressed' && new Date(r.timestamp).getTime() >= cutoff).length;\nconst dateStr = new Date().toLocaleDateString('en-GB', { timeZone: $env.CLIENT_TIMEZONE || 'UTC' });\nconst text = [\n  '*Daily Lead Digest \u2014 ' + dateStr + '*',\n  '\u2022 Leads received (24h): *' + recent.length + '*',\n  '\u2022 Qualified HOT: *' + hot + '* \u00b7 WARM: *' + warm + '* \u00b7 COLD: *' + cold + '*',\n  '\u2022 Average AI response time: *' + avgSec + 's*',\n  '\u2022 Duplicates suppressed: ' + duplicates + ' \u00b7 Rules-fallback scorings: ' + fallbacks,\n  '\u2022 Bookings: see CRM stage \"Meeting Booked\" for today (reconciled in booking_events sheet).',\n  hot > 0 ? ':fire: ' + hot + ' hot lead(s) need a human touch today if not yet booked.' : 'No hot leads in the last 24h.'\n].join('\\n');\nreturn [{ json: { digest: { text, leads: recent.length, hot, warm, cold, avg_response_seconds: avgSec, date: dateStr } } }];\n"
+      },
+      "id": "e79bf553-e112-4c65-ae9f-170e1577363e",
+      "name": "Aggregate Digest",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "={{ $env.SLACK_HOT_LEADS_CHANNEL || '#hot-leads' }}",
+          "mode": "name"
+        },
+        "text": "={{ $json.digest.text }}",
+        "otherOptions": {}
+      },
+      "id": "868fe9d7-4a68-4103-8c99-d753c06e0d94",
+      "name": "Slack Daily Digest",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        720,
+        -120
+      ],
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $env.DIGEST_EMAILS || 'owner@example.com' }}",
+        "subject": "Daily Lead Digest \u2014 {{ $json.digest.date }}",
+        "emailType": "text",
+        "message": "={{ $json.digest.text.replaceAll('*', '') }}",
+        "options": {}
+      },
+      "id": "af4943b0-3249-40a9-aa01-d90df6bc9d4a",
+      "name": "Email Daily Digest",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        720,
+        120
+      ],
+      "onError": "continueErrorOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $env.GOOGLE_SHEET_ID }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "execution_log",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "lead_id": "digest",
+            "timestamp": "={{ new Date().toISOString() }}",
+            "status": "digest_sent",
+            "summary": "={{ $json.digest.text.slice(0,300) }}"
+          },
+          "matchingColumns": [],
+          "schema": [],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "8b5ef2cb-7162-440f-b266-1124db6a899e",
+      "name": "Log Digest Sent",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        960,
+        0
+      ],
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    }
+  ],
+  "connections": {
+    "Schedule \u2014 Daily 09:00": {
+      "main": [
+        [
+          {
+            "node": "Read Execution Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Execution Log": {
+      "main": [
+        [
+          {
+            "node": "Aggregate Digest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Aggregate Digest": {
+      "main": [
+        [
+          {
+            "node": "Slack Daily Digest",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Email Daily Digest",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Log Digest Sent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "America/Los_Angeles",
+    "saveDataSuccessExecution": "all"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  }
+}

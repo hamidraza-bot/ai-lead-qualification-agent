@@ -1,0 +1,1 @@
+lead_id,timestamp,source,email,name,company,score,intent,route,scored_by,summary,crm_contact_id,crm_deal_id,assigned_rep,response_time_ms,status

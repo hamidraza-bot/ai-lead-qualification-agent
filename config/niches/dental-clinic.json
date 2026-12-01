@@ -1,0 +1,88 @@
+{
+  "_comment": "Niche preset: dental-clinic. Copy to client-config.json, then edit company, reps, booking link, CRM and channels. Scoring thresholds: hot>=70, warm>=40 (tune per niche after 2 weeks of data).",
+  "booking": {
+    "base_url": "https://calendly.com/brightpath/audit",
+    "event_name": "Consultation",
+    "tool": "calendly"
+  },
+  "company_name": "BrightPath Dental Group",
+  "crm": {
+    "hubspot_deal_stage_new": "appointmentscheduled",
+    "hubspot_pipeline": "default",
+    "hubspot_stage_booked": "qualifiedtobuy",
+    "newsletter_list_id": "",
+    "provider": "hubspot"
+  },
+  "enrichment": {
+    "enabled": true,
+    "provider_order": [
+      "apollo",
+      "hunter"
+    ],
+    "scrape_website": true
+  },
+  "icp": "Dental and medical clinics with 1-5 locations, 5-50 staff, struggling to fill appointments and losing enquiries to slow follow-up",
+  "language_default": "en",
+  "languages": [
+    "en",
+    "es",
+    "ar",
+    "ur"
+  ],
+  "llm": {
+    "_anthropic_alternative": "Set provider to 'anthropic', scoring_model to 'claude-haiku-4-5', reply_model stays OpenAI for drafting (or point the drafting node at Anthropic \u2014 see setup guide).",
+    "max_retries": 2,
+    "provider": "openai",
+    "reply_model": "gpt-4o",
+    "scoring_model": "gpt-4o-mini"
+  },
+  "logging": {
+    "sheets_enabled": true,
+    "supabase_enabled": false
+  },
+  "niche": "dental_clinic",
+  "notifications": {
+    "digest_emails": [
+      "owner@example.com"
+    ],
+    "slack_admin_channel": "#automation-alerts",
+    "slack_channel": "#hot-leads",
+    "telegram_enabled": false
+  },
+  "nurture": {
+    "days": [
+      0,
+      2,
+      5,
+      10
+    ],
+    "from_name": "BrightPath Dental Group"
+  },
+  "offer": "Free new-patient growth audit (15 min)",
+  "sales_reps": [
+    {
+      "calendly_url": "https://calendly.com/alex-rivera/consultation",
+      "email": "alex@example.com",
+      "name": "Alex Rivera"
+    },
+    {
+      "calendly_url": "https://calendly.com/priya-shah/consultation",
+      "email": "priya@example.com",
+      "name": "Priya Shah"
+    }
+  ],
+  "scoring": {
+    "hot_threshold": 70,
+    "warm_threshold": 40
+  },
+  "timezone": "America/Los_Angeles",
+  "tone": "warm_professional",
+  "voice_addon": {
+    "delay_minutes": 30,
+    "enabled": false
+  },
+  "working_hours": {
+    "end": "20:00",
+    "start": "08:00"
+  }
+}

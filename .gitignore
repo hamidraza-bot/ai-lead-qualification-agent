@@ -1,0 +1,26 @@
+# Secrets — never commit
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+credentials*.json
+*-credentials.json
+
+# Client data — never commit
+client-data/
+clients/
+*.client.json
+exports/
+
+# Dependencies / build output
+node_modules/
+.next/
+dist/
+build/
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/
+*.log

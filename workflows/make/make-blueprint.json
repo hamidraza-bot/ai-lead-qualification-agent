@@ -1,0 +1,322 @@
+{
+  "name": "AI Lead Qualification & Booking Agent \u2014 Make.com",
+  "version": 1,
+  "description": "Make.com equivalent of workflows/n8n/01-main-lead-agent.json. Import via Make > Scenarios > Create > Import Blueprint, then reconnect every connection (Make never exports credentials). Module ids below follow Make's app module naming; if your Make workspace shows a slightly different module label, pick the module with the same app + action name.",
+  "flow": [
+    {
+      "id": 1,
+      "module": "gateway:CustomWebHook",
+      "label": "Webhook \u2014 Website Form (POST /lead)",
+      "mapper": {
+        "hook_name": "lead-agent-website"
+      },
+      "notes": "Copy the generated webhook URL into the website form action / form plugin webhook field."
+    },
+    {
+      "id": 2,
+      "module": "facebook-lead-ads:watchLeads",
+      "label": "Facebook Lead Ads \u2014 Watch Leads",
+      "mapper": {
+        "page": "{{connection.page}}",
+        "form": "{{connection.form}}"
+      },
+      "notes": "Alternative trigger scenario: run Meta leads in a second scenario that POSTs to the main webhook, so all channels share one pipeline."
+    },
+    {
+      "id": 3,
+      "module": "twilio:watchMessages",
+      "label": "Twilio \u2014 Watch Inbound WhatsApp/SMS",
+      "mapper": {},
+      "notes": "Or WhatsApp Business Cloud 'Watch Events'. Feed into the same normalize step."
+    },
+    {
+      "id": 4,
+      "module": "google-email:watchEmails",
+      "label": "Gmail \u2014 Watch Emails (label: leads)",
+      "mapper": {
+        "folder": "INBOX",
+        "filter": "label:leads"
+      },
+      "notes": "Use a dedicated leads mailbox or Gmail label to avoid processing all mail."
+    },
+    {
+      "id": 5,
+      "module": "builtin:BasicFeeder",
+      "label": "Normalize Lead (Set variables)",
+      "mapper": {
+        "lead_id": "ld_{{sha256(lower(email);phone;source;formatDate(now;'YYYY-MM-DD'))}}",
+        "source": "{{source}}",
+        "name": "{{name}}",
+        "email": "{{lower(trim(email))}}",
+        "phone": "{{phone}}",
+        "company": "{{company}}",
+        "message": "{{substring(message;0;4000)}}"
+      },
+      "notes": "Make has no Code node; normalization is done with Set Variable + text functions. Keep the same field names as the n8n schema."
+    },
+    {
+      "id": 6,
+      "module": "builtin:BasicRouter",
+      "label": "Router \u2014 Validation",
+      "routes": [
+        {
+          "label": "SPAM/INVALID",
+          "filter": "honeypot filled OR disposable domain OR invalid email",
+          "flow": [
+            {
+              "module": "google-sheets:addRow",
+              "label": "Log Spam & Discard",
+              "mapper": {
+                "sheet": "spam_log"
+              }
+            }
+          ]
+        },
+        {
+          "label": "VALID",
+          "filter": "else",
+          "flow": []
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "module": "hubspot:searchContacts",
+      "label": "HubSpot \u2014 Search Contact by Email (dedupe)",
+      "mapper": {
+        "email": "{{email}}"
+      },
+      "notes": "If found, later modules update instead of create. Also check the execution_log sheet for the same lead_id within 24h (idempotency)."
+    },
+    {
+      "id": 8,
+      "module": "http:ActionSendData",
+      "label": "Apollo \u2014 People Match (enrichment)",
+      "mapper": {
+        "url": "https://api.apollo.io/v1/people/match",
+        "method": "POST",
+        "headers": {
+          "X-Api-Key": "{{connection.apollo_key}}"
+        },
+        "body": {
+          "email": "{{email}}",
+          "organization_name": "{{company}}"
+        }
+      },
+      "error_handler": "Ignore (continue without enrichment)"
+    },
+    {
+      "id": 9,
+      "module": "http:ActionSendData",
+      "label": "Hunter \u2014 Domain Search (fallback)",
+      "mapper": {
+        "url": "https://api.hunter.io/v2/domain-search?domain={{company_domain}}",
+        "method": "GET"
+      },
+      "filter": "Apollo returned no person",
+      "error_handler": "Ignore"
+    },
+    {
+      "id": 10,
+      "module": "http:ActionSendData",
+      "label": "OpenAI \u2014 Lead Scoring (JSON mode)",
+      "mapper": {
+        "url": "https://api.openai.com/v1/chat/completions",
+        "method": "POST",
+        "body": {
+          "model": "gpt-4o-mini",
+          "temperature": 0.1,
+          "response_format": {
+            "type": "json_object"
+          },
+          "messages": [
+            {
+              "role": "system",
+              "content": "<prompts/lead-scoring.md system prompt with client-config values>"
+            },
+            {
+              "role": "user",
+              "content": "<lead facts + <lead_message> envelope>"
+            }
+          ]
+        }
+      },
+      "notes": "Parse with JSON > Parse JSON module. On parse error, route to the rules-fallback path (module 12)."
+    },
+    {
+      "id": 11,
+      "module": "json:ParseJSON",
+      "label": "Parse AI JSON",
+      "mapper": {
+        "json": "{{choices[1].message.content}}"
+      },
+      "error_handler": "Route to fallback scoring"
+    },
+    {
+      "id": 12,
+      "module": "builtin:BasicFeeder",
+      "label": "Rules-Based Fallback Scoring (Set variables)",
+      "mapper": {
+        "score": "{{30 + if(contains(lower(message);'urgent');25;0) + if(contains(lower(message);'budget');15;0) + if(company<>'';10;0)}}"
+      },
+      "notes": "Simplified rules version of the n8n fallback Code node."
+    },
+    {
+      "id": 13,
+      "module": "builtin:BasicRouter",
+      "label": "Smart Router \u2014 HOT / WARM / COLD",
+      "routes": [
+        {
+          "label": "HOT >= 70",
+          "filter": "score >= 70",
+          "flow": [
+            {
+              "module": "http:ActionSendData",
+              "label": "OpenAI \u2014 Draft Reply (strong model)",
+              "mapper": {
+                "model": "gpt-4o"
+              }
+            },
+            {
+              "module": "google-email:sendEmail",
+              "label": "Send Hot Reply Email",
+              "mapper": {
+                "to": "{{email}}",
+                "subject": "{{ai.reply_email.subject}}",
+                "content": "{{ai.reply_email.body with booking link}}"
+              }
+            },
+            {
+              "module": "whatsapp:sendMessage",
+              "label": "Send WhatsApp Reply",
+              "mapper": {
+                "to": "{{phone}}",
+                "text": "{{ai.reply_whatsapp}}"
+              },
+              "filter": "phone not empty"
+            },
+            {
+              "module": "hubspot:createContact",
+              "label": "HubSpot \u2014 Create/Update Contact",
+              "mapper": {}
+            },
+            {
+              "module": "hubspot:createDeal",
+              "label": "HubSpot \u2014 Create Deal",
+              "mapper": {}
+            },
+            {
+              "module": "slack:sendMessage",
+              "label": "Slack \u2014 Hot Lead Alert",
+              "mapper": {
+                "channel": "#hot-leads"
+              }
+            },
+            {
+              "module": "google-sheets:addRow",
+              "label": "Register Booking Follow-up",
+              "mapper": {
+                "sheet": "booking_followups"
+              }
+            }
+          ]
+        },
+        {
+          "label": "WARM 40-69",
+          "filter": "score >= 40",
+          "flow": [
+            {
+              "module": "google-email:sendEmail",
+              "label": "Send Warm Reply (Day 0)",
+              "mapper": {}
+            },
+            {
+              "module": "google-sheets:addRow",
+              "label": "Register Nurture State",
+              "mapper": {
+                "sheet": "nurture_state"
+              }
+            },
+            {
+              "module": "builtin:Sleep",
+              "label": "Sleep 2 days (see limitation note)",
+              "mapper": {
+                "delay": "172800"
+              }
+            },
+            {
+              "module": "hubspot:searchContacts",
+              "label": "Check Lead State",
+              "mapper": {}
+            },
+            {
+              "module": "google-email:sendEmail",
+              "label": "Send Nurture Day 2 (filter: not booked/replied)",
+              "mapper": {}
+            }
+          ]
+        },
+        {
+          "label": "COLD < 40",
+          "filter": "else",
+          "flow": [
+            {
+              "module": "google-email:sendEmail",
+              "label": "Send Polite Cold Reply",
+              "mapper": {}
+            },
+            {
+              "module": "hubspot:createContact",
+              "label": "HubSpot \u2014 Create/Update Contact (tag cold)",
+              "mapper": {}
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 14,
+      "module": "google-sheets:addRow",
+      "label": "Log Execution & AI Decision",
+      "mapper": {
+        "sheet": "execution_log"
+      }
+    }
+  ],
+  "supporting_scenarios": [
+    {
+      "name": "Booking Listener",
+      "modules": [
+        "gateway:CustomWebHook (Calendly/Cal.com)",
+        "hubspot:updateContact (stage=Meeting Booked)",
+        "slack:sendMessage",
+        "google-email:sendEmail (no-show reschedule)"
+      ]
+    },
+    {
+      "name": "Daily Digest 09:00",
+      "modules": [
+        "google-sheets:searchRows (execution_log last 24h)",
+        "builtin:BasicAggregator",
+        "slack:sendMessage",
+        "google-email:sendEmail"
+      ]
+    },
+    {
+      "name": "Error Handler",
+      "modules": [
+        "Make scenario error handler: Break + store incomplete executions",
+        "slack:sendMessage (admin channel)",
+        "google-sheets:addRow (error_log + retry_queue)"
+      ]
+    }
+  ],
+  "differences_from_n8n": [
+    "No Code nodes: validation, hashing and fallback scoring use Make functions (sha256, lower, contains, substring) \u2014 workable but less expressive; keep logic simple.",
+    "Nurture waits: Make scenarios cannot sleep for days inside one execution the way n8n Wait nodes can. Use the nurture_state sheet + a daily 'Nurture Sender' scenario that checks due steps and CRM state, instead of Sleep modules. The Sleep module above is shown for structure only \u2014 replace it with the daily-sender pattern in production.",
+    "Retries: Make retries HTTP modules per-module (error handlers: Retry/Ignore/Break). Configure Retry x3 with backoff on LLM and CRM modules.",
+    "Idempotency: no workflow static data. Use the execution_log sheet lookup by lead_id before processing.",
+    "Round-robin rep assignment: store the counter in a Data Store (Make Data Stores) and increment per hot lead.",
+    "Cost: Make charges per operation; at 1,000 leads/day this scenario uses roughly 12-18 operations per lead. Compare with self-hosted n8n (flat server cost) in docs/pricing-playbook.md."
+  ]
+}
